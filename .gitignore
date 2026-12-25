@@ -1,0 +1,6 @@
+# Seuls le workflow et cette liste sont destinés au dépôt public.
+*
+!/.gitignore
+!/.github/
+!/.github/workflows/
+!/.github/workflows/convert.yml

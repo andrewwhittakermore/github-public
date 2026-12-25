@@ -1,0 +1,118 @@
+name: Validation des conversions Revit
+run-name: ${{ inputs.job_id && format('Revit {0}', inputs.job_id) || 'Maison de démonstration · Revit 2026 vers 2025 et 2024' }}
+
+on:
+  push:
+    branches: [main]
+    paths: [.github/workflows/convert.yml]
+  workflow_dispatch:
+    inputs:
+      job_id:
+        description: Identifiant du test (laisser vide pour la maison de démonstration)
+        type: string
+      release_id:
+        description: Identifiant du brouillon réservé au test
+        type: string
+      kind:
+        description: Format
+        type: choice
+        options: [rvt, rte, rfa, rft]
+      source:
+        description: Année du fichier
+        type: string
+      targets:
+        description: Années cibles séparées par une virgule
+        type: string
+
+permissions: {}
+
+jobs:
+  conversion:
+    if: github.repository_id == '1511824129' && github.ref == 'refs/heads/main'
+    runs-on: windows-2025
+    timeout-minutes: 120
+    permissions:
+      contents: write # Accès aux brouillons de test de ce dépôt uniquement.
+    defaults:
+      run:
+        shell: bash
+    env:
+      DEMO: ${{ inputs.job_id == '' }}
+      JOB_ID: ${{ inputs.job_id }}
+      DRAFT_ID: ${{ inputs.release_id }}
+      KIND: ${{ inputs.kind }}
+      SOURCE_YEAR: ${{ inputs.source }}
+      TARGET_YEARS: ${{ inputs.targets }}
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+    steps:
+      - name: Récupérer le paquet privé validé
+        env:
+          GH_TOKEN: ${{ secrets.ENGINE_ARTIFACT_READ }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::error::Configurer le secret ENGINE_ARTIFACT_READ, avec Actions en lecture sur le dépôt privé."
+            exit 1
+          fi
+          repo=andrewwhittakermore/github-private
+          run_id=$(gh api "repos/$repo/actions/workflows/build-engine.yml/runs?branch=main&status=success&per_page=1" --jq '.workflow_runs[] | select(.head_repository.id == 1509207941 and .head_branch == "main") | .id')
+          if ! [[ "$run_id" =~ ^[0-9]+$ ]]; then
+            echo "::error::Aucune compilation privée validée sur main."
+            exit 1
+          fi
+          gh run download "$run_id" --repo "$repo" --name revit-engine --dir engine
+          test -f engine/revit-converter.dll
+          test -f engine/RevitConverter.Core.dll
+          echo "Paquet privé récupéré."
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        with:
+          dotnet-version: |
+            8.0.x
+            10.0.x
+      - name: Préparer le moteur
+        run: dotnet tool install RvtIO.Cli --version 0.7.0 --tool-path "$RUNNER_TEMP/rvtio"
+      - name: Lire la maison de hemanth1986 (CC BY 4.0, hors contenus Autodesk)
+        if: env.DEMO == 'true'
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: hemanth1986/rvt-holdout-models
+          ref: b9499a43a9b7d20bdad6111babedc4affe47b095
+          path: reference
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /2026/rvt-holdout-2026.rvt
+            /2025/rvt-holdout-2025.rvt
+            /2024/rvt-holdout-2024.rvt
+      - name: Créer le brouillon de démonstration
+        if: env.DEMO == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: dotnet engine/revit-converter.dll worker prepare-demo
+      - name: Récupérer les fichiers de test
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: dotnet engine/revit-converter.dll worker download
+      - name: Convertir et vérifier les versions
+        id: convert
+        env:
+          REVIT_CONVERTER_RVTIO: ${{ runner.temp }}\rvtio\rvtio.exe
+        run: dotnet engine/revit-converter.dll worker convert
+      - name: Transférer les résultats
+        if: ${{ !cancelled() && (steps.convert.outcome == 'success' || steps.convert.outcome == 'failure') }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: dotnet engine/revit-converter.dll worker upload
+      - name: Vérifier les fichiers de démonstration reçus
+        if: env.DEMO == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: dotnet engine/revit-converter.dll worker verify-demo
+      - name: Nettoyer le traitement et le brouillon de démonstration
+        if: always() && hashFiles('engine/revit-converter.dll') != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: dotnet engine/revit-converter.dll worker cleanup
+      - name: Retirer le paquet temporaire du runner
+        if: always()
+        run: |
+          rm -f -- engine/revit-converter.dll engine/RevitConverter.Core.dll engine/revit-converter.runtimeconfig.json engine/revit-converter.deps.json engine/THIRD-PARTY-NOTICES.md
