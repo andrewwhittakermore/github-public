@@ -1,5 +1,5 @@
 name: Validation des conversions Revit
-run-name: ${{ inputs.job_id && format('Revit {0}', inputs.job_id) || 'Maison de démonstration · Revit 2026 vers 2025 et 2024' }}
+run-name: ${{ inputs.job_id && format('Conversion Revit · {0}', github.run_number) || 'Maison de démonstration · Revit 2026 vers 2025 et 2024' }}
 
 on:
   # Le dépôt privé peut vérifier cette version du workflow avec son propre jeton temporaire.
@@ -9,45 +9,33 @@ on:
       job_id:
         description: Identifiant du test (laisser vide pour la maison de démonstration)
         type: string
-      release_id:
-        description: Identifiant du brouillon réservé au test
-        type: string
-      kind:
-        description: Format
-        type: choice
-        options: [rvt, rte, rfa, rft]
-      source:
-        description: Année du fichier
-        type: string
-      targets:
-        description: Années cibles séparées par une virgule
-        type: string
 
 permissions: {}
 
 jobs:
   conversion:
-    if: >-
-      github.ref == 'refs/heads/main' &&
-      ((github.repository_id == '1511824129' && github.event_name == 'workflow_dispatch') ||
-       (github.repository_id == '1509207941' && github.event.repository.private))
+    if: github.repository_id == '1511824129' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
     runs-on: windows-2025
     timeout-minutes: 120
     permissions:
-      actions: read
-      contents: write # Brouillons du dépôt appelant.
-    defaults:
+      contents: read
+    defaults: &shell
       run:
         shell: bash
-    env:
+    env: &conversion_env
       DEMO: ${{ inputs.job_id == '' }}
       JOB_ID: ${{ inputs.job_id }}
-      DRAFT_ID: ${{ inputs.release_id }}
-      KIND: ${{ inputs.kind }}
-      SOURCE_YEAR: ${{ inputs.source }}
-      TARGET_YEARS: ${{ inputs.targets }}
       DOTNET_CLI_TELEMETRY_OPTOUT: '1'
-    steps:
+    steps: &conversion_steps
+      - name: Vérifier le stockage privé
+        env: &storage
+          GH_TOKEN: ${{ github.repository_id == '1509207941' && github.token || secrets.PRIVATE_FILES_TOKEN }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::error::Configurer le secret PRIVATE_FILES_TOKEN pour les fichiers privés."
+            exit 1
+          fi
+          gh api repos/andrewwhittakermore/github-private --jq 'if .id == 1509207941 and .private and (.archived | not) then "Stockage privé confirmé." else error("Stockage privé non vérifié.") end'
       - name: Récupérer le paquet privé validé
         env:
           GH_TOKEN: ${{ github.repository_id == '1509207941' && github.token || secrets.ENGINE_ARTIFACT_READ }}
@@ -87,36 +75,43 @@ jobs:
             /2026/rvt-holdout-2026.rvt
             /2025/rvt-holdout-2025.rvt
             /2024/rvt-holdout-2024.rvt
-      - name: Créer le brouillon de démonstration
+      - name: Créer le brouillon privé de démonstration
         if: env.DEMO == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
+        env: *storage
         run: dotnet engine/revit-converter.dll worker prepare-demo
-      - name: Récupérer les fichiers de test
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Récupérer les fichiers privés
+        env: *storage
         run: dotnet engine/revit-converter.dll worker download
       - name: Convertir et vérifier les versions
         id: convert
         env:
           REVIT_CONVERTER_RVTIO: ${{ runner.temp }}\rvtio\rvtio.exe
         run: dotnet engine/revit-converter.dll worker convert
-      - name: Transférer les résultats
+      - name: Transférer les résultats vers le stockage privé
         if: ${{ !cancelled() && (steps.convert.outcome == 'success' || steps.convert.outcome == 'failure') }}
-        env:
-          GH_TOKEN: ${{ github.token }}
+        env: *storage
         run: dotnet engine/revit-converter.dll worker upload
       - name: Vérifier les fichiers de démonstration reçus
         if: env.DEMO == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
+        env: *storage
         run: dotnet engine/revit-converter.dll worker verify-demo
       - name: Nettoyer le traitement et le brouillon de démonstration
         if: always() && hashFiles('engine/revit-converter.dll') != ''
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ env.DEMO == 'true' && (github.repository_id == '1509207941' && github.token || secrets.PRIVATE_FILES_TOKEN) || '' }}
         run: dotnet engine/revit-converter.dll worker cleanup
       - name: Retirer le paquet temporaire du runner
         if: always()
         run: |
           rm -f -- engine/revit-converter.dll engine/RevitConverter.Core.dll engine/revit-converter.runtimeconfig.json engine/revit-converter.deps.json engine/THIRD-PARTY-NOTICES.md
+
+  verification-privee:
+    if: github.repository_id == '1509207941' && github.event.repository.private && github.ref == 'refs/heads/main'
+    runs-on: windows-2025
+    timeout-minutes: 120
+    permissions:
+      actions: read
+      contents: write
+    defaults: *shell
+    env: *conversion_env
+    steps: *conversion_steps
