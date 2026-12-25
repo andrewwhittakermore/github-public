@@ -2,9 +2,8 @@ name: Validation des conversions Revit
 run-name: ${{ inputs.job_id && format('Revit {0}', inputs.job_id) || 'Maison de démonstration · Revit 2026 vers 2025 et 2024' }}
 
 on:
-  push:
-    branches: [main]
-    paths: [.github/workflows/convert.yml]
+  # Le dépôt privé peut vérifier cette version du workflow avec son propre jeton temporaire.
+  workflow_call:
   workflow_dispatch:
     inputs:
       job_id:
@@ -28,11 +27,15 @@ permissions: {}
 
 jobs:
   conversion:
-    if: github.repository_id == '1511824129' && github.ref == 'refs/heads/main'
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      ((github.repository_id == '1511824129' && github.event_name == 'workflow_dispatch') ||
+       (github.repository_id == '1509207941' && github.event.repository.private))
     runs-on: windows-2025
     timeout-minutes: 120
     permissions:
-      contents: write # Accès aux brouillons de test de ce dépôt uniquement.
+      actions: read
+      contents: write # Brouillons du dépôt appelant.
     defaults:
       run:
         shell: bash
@@ -47,21 +50,22 @@ jobs:
     steps:
       - name: Récupérer le paquet privé validé
         env:
-          GH_TOKEN: ${{ secrets.ENGINE_ARTIFACT_READ }}
+          GH_TOKEN: ${{ github.repository_id == '1509207941' && github.token || secrets.ENGINE_ARTIFACT_READ }}
         run: |
           if [ -z "$GH_TOKEN" ]; then
             echo "::error::Configurer le secret ENGINE_ARTIFACT_READ, avec Actions en lecture sur le dépôt privé."
             exit 1
           fi
           repo=andrewwhittakermore/github-private
-          run_id=$(gh api "repos/$repo/actions/workflows/build-engine.yml/runs?branch=main&status=success&per_page=1" --jq '.workflow_runs[] | select(.head_repository.id == 1509207941 and .head_branch == "main") | .id')
+          run_id=$(gh api "repos/$repo/actions/workflows/build-engine.yml/runs?branch=main&status=success&per_page=1" --jq '.workflow_runs[] | select(.head_repository.id == 1509207941 and .head_repository.private and .head_branch == "main" and (.event == "push" or .event == "workflow_dispatch")) | .id')
           if ! [[ "$run_id" =~ ^[0-9]+$ ]]; then
             echo "::error::Aucune compilation privée validée sur main."
             exit 1
           fi
           gh run download "$run_id" --repo "$repo" --name revit-engine --dir engine
-          test -f engine/revit-converter.dll
-          test -f engine/RevitConverter.Core.dll
+          for file in revit-converter.dll RevitConverter.Core.dll revit-converter.runtimeconfig.json revit-converter.deps.json THIRD-PARTY-NOTICES.md; do
+            test -s "engine/$file"
+          done
           echo "Paquet privé récupéré."
       - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
         with:
