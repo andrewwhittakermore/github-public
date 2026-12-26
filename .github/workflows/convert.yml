@@ -1,5 +1,5 @@
 name: Validation des conversions Revit
-run-name: ${{ inputs.job_id && format('Conversion Revit · {0}', github.run_number) || 'Maison de démonstration · Revit 2026 vers 2025 et 2024' }}
+run-name: ${{ inputs.job_id == 'check-access' && 'Vérification des accès sans maquette' || inputs.job_id && format('Conversion Revit · {0}', github.run_number) || 'Maison de démonstration · Revit 2026 vers 2025 et 2024' }}
 
 on:
   # Le dépôt privé peut vérifier cette version du workflow avec son propre jeton temporaire.
@@ -7,14 +7,40 @@ on:
   workflow_dispatch:
     inputs:
       job_id:
-        description: Identifiant du test (laisser vide pour la maison de démonstration)
+        description: Identifiant du test (check-access pour les accès, vide pour la maison)
         type: string
 
 permissions: {}
 
 jobs:
+  acces:
+    if: github.repository_id == '1511824129' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.job_id == 'check-access'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions: {}
+    steps:
+      - name: Vérifier PRIVATE_FILES_TOKEN
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_FILES_TOKEN }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::error::Secret PRIVATE_FILES_TOKEN absent."
+            exit 1
+          fi
+          gh api repos/andrewwhittakermore/github-private --jq 'if .id == 1509207941 and .private and (.archived | not) then "Stockage privé confirmé." else error("Stockage privé non vérifié.") end'
+          gh api 'repos/andrewwhittakermore/github-private/releases?per_page=1' --silent
+      - name: Vérifier ENGINE_ARTIFACT_READ
+        env:
+          GH_TOKEN: ${{ secrets.ENGINE_ARTIFACT_READ }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::error::Secret ENGINE_ARTIFACT_READ absent."
+            exit 1
+          fi
+          gh api 'repos/andrewwhittakermore/github-private/actions/artifacts?name=revit-engine&per_page=10' --jq 'if any(.artifacts[]; .expired == false and .workflow_run.head_repository_id == 1509207941 and .workflow_run.head_branch == "main") then "Paquet disponible." else error("Relancer la compilation privée du moteur.") end'
+
   conversion:
-    if: github.repository_id == '1511824129' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
+    if: github.repository_id == '1511824129' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.job_id != 'check-access'
     runs-on: windows-2025
     timeout-minutes: 120
     permissions:
